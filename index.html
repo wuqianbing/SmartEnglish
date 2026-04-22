@@ -310,35 +310,59 @@
       let speechSynth = window.speechSynthesis;
       let currentUtterance = null;
       let isPlaying = false;
+      let pendingCallback = null; // 防止重复回调
 
       // ==================== Web Speech API TTS ====================
       function speakText(text, onend) {
+        // 防止重复调用
+        if (pendingCallback) return;
+        
         // Cancel any current playback
         speechSynth.cancel();
         isPlaying = true;
+        pendingCallback = onend || null;
 
         const utterance = new SpeechSynthesisUtterance(text);
         utterance.lang = state.voice;
         utterance.rate = 1 + state.speechRate / 100;
         utterance.pitch = 1;
 
-        // Try to find a matching voice
-        const voices = speechSynth.getVoices();
-        const matchedVoice = voices.find(v => v.lang.startsWith(state.voice.split('-')[0]));
-        if (matchedVoice) {
-          utterance.voice = matchedVoice;
-        }
+        // 等待语音列表加载
+        const setVoice = () => {
+          const voices = speechSynth.getVoices();
+          if (voices.length === 0) {
+            // 语音列表未加载，稍后重试
+            setTimeout(setVoice, 100);
+            return;
+          }
+          // 优先匹配完整语言代码，如 en-US
+          let matchedVoice = voices.find(v => v.lang === state.voice);
+          // 其次匹配语言前缀，如 en
+          if (!matchedVoice) {
+            matchedVoice = voices.find(v => v.lang.startsWith(state.voice.split('-')[0]));
+          }
+          if (matchedVoice) {
+            utterance.voice = matchedVoice;
+          }
+        };
+        setVoice();
 
         utterance.onend = () => {
           isPlaying = false;
           currentUtterance = null;
-          if (onend) onend();
+          const cb = pendingCallback;
+          pendingCallback = null;
+          if (cb) cb();
         };
 
-        utterance.onerror = () => {
+        utterance.onerror = (e) => {
+          // 忽略 "interrupted" 错误，这是 cancel() 导致的
+          if (e.error === 'interrupted') return;
           isPlaying = false;
           currentUtterance = null;
-          if (onend) onend();
+          const cb = pendingCallback;
+          pendingCallback = null;
+          if (cb) cb();
         };
 
         currentUtterance = utterance;
@@ -347,6 +371,7 @@
 
       function stopTTS() {
         isPlaying = false;
+        pendingCallback = null;
         speechSynth.cancel();
         currentUtterance = null;
       }
@@ -576,7 +601,7 @@
         }
 
         if (state.readAllState === "paused") {
-          resumeTTS();
+          // 从暂停处继续朗读
           startReadAllFrom(state.pausedChunkIndex || state.currentChunkIndex || 0);
           return;
         }
